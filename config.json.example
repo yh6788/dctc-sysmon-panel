@@ -1,0 +1,29 @@
+{
+  "panel_width": 300,
+  "panel_x": -1,
+  "panel_y": 60,
+  "refresh_seconds": 2,
+  "graph_samples": 60,
+  "net_interface": "wlp4s0",
+  "ping_interval_seconds": 60,
+  "ping_hosts": [
+    "example.com",
+    "google.com"
+  ],
+  "ping_proxies": {
+    "google.com": "127.0.0.1:7890"
+  },
+  "top5_count": 5,
+  "show_cpu": true,
+  "show_mem": true,
+  "show_disk": true,
+  "show_net": true,
+  "show_gpu": true,
+  "show_ping": true,
+  "show_top5": true,
+  "show_misc": true,
+  "show_clock": true,
+  "disk_refresh_seconds": 30,
+  "disk_root_path": "/",
+  "title": "系统监控"
+}
