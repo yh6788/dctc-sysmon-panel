@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=DCTC系统监控设置
+Comment=Configure desktop system monitor panel
+Exec=python3 @INSTALL_DIR@/settings.py
+Icon=preferences-system
+Categories=Settings;System;
+Terminal=false

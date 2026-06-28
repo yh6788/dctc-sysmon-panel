@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=System Monitor Panel
+Comment=Desktop system monitor overlay
+Exec=@INSTALL_DIR@/start.sh
+Hidden=false
+NoDisplay=true
+X-GNOME-Autostart-enabled=true
