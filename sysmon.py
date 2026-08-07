@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Desktop system monitor overlay for Cinnamon (GTK3 + Cairo)."""
 
+import math
 import os
 import shutil
 import subprocess
@@ -10,6 +11,7 @@ import urllib.error
 import urllib.request
 from collections import deque
 
+import cairo as pycairo
 import gi
 
 gi.require_version("Gtk", "3.0")
@@ -17,6 +19,9 @@ gi.require_version("Gdk", "3.0")
 from gi.repository import Gdk, GLib, Gtk, cairo
 
 from config import load_config, panel_position
+from version import APP_NAME, __version__
+
+import yh_sys
 
 GRAPH_H = 46
 TOP5_SKIP = {"ps", "ping", "bash", "sh", "sleep", "cat", "grep", "scrot", "python3"}
@@ -59,6 +64,12 @@ PANEL_CSS = b"""
     font-size: 11px;
     font-weight: bold;
     color: #00ff41;
+}
+.sysmon-version {
+    font-family: Monospace, monospace;
+    font-size: 10px;
+    font-weight: bold;
+    color: rgba(0, 255, 65, 0.55);
 }
 .sysmon-value {
     font-family: Monospace, monospace;
@@ -164,7 +175,7 @@ def apply_css(widget, css_class):
     return widget
 
 
-def make_section(title, clock=False):
+def make_section(title, clock=False, trailing=None):
     frame = apply_css(Gtk.Frame(), "sysmon-section-clock" if clock else "sysmon-section")
     outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
     frame.add(outer)
@@ -172,6 +183,10 @@ def make_section(title, clock=False):
     title_lbl = apply_css(Gtk.Label(label=title), "sysmon-title")
     title_lbl.set_xalign(0)
     header.pack_start(title_lbl, False, False, 0)
+    if trailing:
+        trail_lbl = apply_css(Gtk.Label(label=trailing), "sysmon-version")
+        trail_lbl.set_xalign(1.0)
+        header.pack_end(trail_lbl, False, False, 0)
     outer.pack_start(header, False, False, 0)
     body = apply_css(
         Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2),
@@ -253,6 +268,7 @@ class Metrics:
         self.top5_count = int(cfg.get("top5_count", 5))
         self.cpu_history = deque([0.0] * samples, maxlen=samples)
         self._prev_cpu = None
+        self._prev_system_cpu = None
         self._prev_net = None
         self._prev_net_ts = None
         self._prev_proc_cpu = None
@@ -283,6 +299,34 @@ class Metrics:
         usage = max(0.0, min(100.0, 100.0 * (1.0 - di / dt)))
         self.cpu_history.append(usage)
         return usage
+
+    @staticmethod
+    def _read_system_cpu_times():
+        """Aggregate jiffies across all logical CPUs (the `cpu` line in /proc/stat)."""
+        with open("/proc/stat", encoding="utf-8") as fh:
+            for line in fh:
+                if line.startswith("cpu "):
+                    values = list(map(int, line.split()[1:]))
+                    idle = values[3] + (values[4] if len(values) > 4 else 0)
+                    return sum(values), idle
+        return 0, 0
+
+    def cpu_percent_system(self):
+        """
+        System-wide CPU usage (0-100% of all logical CPUs combined).
+        Unlike top5/Irix per-process %, 100% means all threads are fully busy.
+        """
+        total, idle = self._read_system_cpu_times()
+        if self._prev_system_cpu is None:
+            self._prev_system_cpu = (total, idle)
+            return 0.0
+        prev_total, prev_idle = self._prev_system_cpu
+        dt = total - prev_total
+        di = idle - prev_idle
+        self._prev_system_cpu = (total, idle)
+        if dt <= 0:
+            return 0.0
+        return max(0.0, min(100.0, 100.0 * (1.0 - di / dt)))
 
     def memory(self):
         info = {}
@@ -459,6 +503,7 @@ class Metrics:
             delta = ticks - prev[1]
             if delta <= 0:
                 continue
+            # 与 top 默认（Irix 模式）一致：占单个逻辑 CPU 的百分比
             pct = delta / clk / dt * 100.0
             if pct <= 0.05:
                 continue
@@ -509,7 +554,9 @@ class PingMonitor:
             url = f"{scheme}://{host}"
             cmd = [
                 "/usr/bin/curl", "-o", "/dev/null", "-s",
-                "-w", "%{http_code}", "-m", "10", url,
+                "-w", "%{http_code}", "-m", "10",
+                "-A", yh_sys.headers("bot")["User-Agent"],
+                url,
             ]
             if proxy_url:
                 cmd[1:1] = ["--proxy", proxy_url]
@@ -528,17 +575,19 @@ class PingMonitor:
 
     def _check_http(self, host, proxy=None):
         proxy_url = normalize_proxy(proxy)
+        headers = yh_sys.headers("bot")
         for url in (f"https://{host}", f"http://{host}"):
             try:
                 start = time.time()
+                req = urllib.request.Request(url, headers=headers)
                 if proxy_url:
                     opener = urllib.request.build_opener(
                         urllib.request.ProxyHandler({"http": proxy_url, "https": proxy_url})
                     )
-                    with opener.open(url, timeout=10) as resp:
+                    with opener.open(req, timeout=10) as resp:
                         resp.status
                 else:
-                    with urllib.request.urlopen(url, timeout=10) as resp:
+                    with urllib.request.urlopen(req, timeout=10) as resp:
                         resp.status
                 ms = (time.time() - start) * 1000
                 return {"ok": True, "ms": ms, "text": f"●  {ms:.0f} ms"}
@@ -604,10 +653,169 @@ class Top5Row(Gtk.Label):
         )
 
 
+def load_appindicator():
+    try:
+        gi.require_version("AyatanaAppIndicator3", "0.1")
+        from gi.repository import AyatanaAppIndicator3
+
+        return AyatanaAppIndicator3
+    except ValueError:
+        try:
+            gi.require_version("AppIndicator3", "0.1")
+            from gi.repository import AppIndicator3
+
+            return AppIndicator3
+        except ValueError:
+            return None
+
+
+class CpuTray:
+    """System tray icon: bottom-up green fill by CPU usage."""
+
+    ICON_SIZE = 32
+
+    PLATE_BORDER = (0.25, 0.28, 0.32, 1.0)
+    TROUGH = (0.98, 0.98, 0.99, 1.0)
+    FILL_TOP = (0.35, 0.95, 0.50, 1.0)
+    FILL_BOTTOM = (0.00, 0.75, 0.20, 1.0)
+    TEXT_DARK = (0.02, 0.05, 0.08, 1.0)
+    TEXT_LIGHT = (1.0, 1.0, 1.0, 1.0)
+
+    def __init__(self, window, metrics):
+        self.window = window
+        self.metrics = metrics
+        self.icon_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tray-icons")
+        os.makedirs(self.icon_dir, exist_ok=True)
+        self._icon_buf = 0
+        self.AppIndicator = load_appindicator()
+        self.indicator = None
+        if not self.AppIndicator:
+            return
+        self.indicator = self.AppIndicator.Indicator.new(
+            "dctc-sysmon-tray",
+            "cpu-tray-a",
+            self.AppIndicator.IndicatorCategory.APPLICATION_STATUS,
+        )
+        self.indicator.set_icon_theme_path(self.icon_dir)
+        self.indicator.set_status(self.AppIndicator.IndicatorStatus.ACTIVE)
+        self._build_menu()
+        self.indicator.set_menu(self.menu)
+        self.update(0.0)
+
+    def _build_menu(self):
+        self.menu = Gtk.Menu()
+        self.toggle_item = Gtk.MenuItem(label="隐藏面板")
+        self.toggle_item.connect("activate", self._on_toggle_panel)
+        self.menu.append(self.toggle_item)
+
+        settings = Gtk.MenuItem(label="打开设置")
+        settings.connect("activate", self._on_settings)
+        self.menu.append(settings)
+
+        quit_item = Gtk.MenuItem(label="退出")
+        quit_item.connect("activate", self._on_quit)
+        self.menu.append(quit_item)
+        self.menu.show_all()
+
+    def _on_toggle_panel(self, *_args):
+        if self.window.get_visible():
+            self.window.hide()
+            self.toggle_item.set_label("显示面板")
+        else:
+            self.window.show_all()
+            self.toggle_item.set_label("隐藏面板")
+
+    def _on_settings(self, *_args):
+        settings_py = os.path.join(os.path.dirname(os.path.abspath(__file__)), "settings.py")
+        subprocess.Popen(
+            ["python3", settings_py],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+
+    def _on_quit(self, *_args):
+        Gtk.main_quit()
+
+    @staticmethod
+    def _rounded_rect(cr, x, y, w, h, radius):
+        r = min(radius, w / 2, h / 2)
+        cr.new_sub_path()
+        cr.arc(x + w - r, y + r, r, -math.pi / 2, 0)
+        cr.arc(x + w - r, y + h - r, r, 0, math.pi / 2)
+        cr.arc(x + r, y + h - r, r, math.pi / 2, math.pi)
+        cr.arc(x + r, y + r, r, math.pi, 3 * math.pi / 2)
+        cr.close_path()
+
+    def _render_icon(self, cpu_pct):
+        size = self.ICON_SIZE
+        surface = pycairo.ImageSurface(pycairo.FORMAT_ARGB32, size, size)
+        cr = pycairo.Context(surface)
+
+        cr.set_source_rgba(0, 0, 0, 0)
+        cr.paint()
+
+        pad = 2
+        ix = pad
+        iy = pad
+        iw = size - pad * 2
+        ih = size - pad * 2
+        inner_r = 4
+
+        self._rounded_rect(cr, ix, iy, iw, ih, inner_r)
+        cr.set_source_rgba(*self.TROUGH)
+        cr.fill_preserve()
+        cr.set_source_rgba(*self.PLATE_BORDER)
+        cr.set_line_width(1.2)
+        cr.stroke()
+
+        usage = max(0.0, min(100.0, cpu_pct))
+        fill_h = ih * (usage / 100.0)
+        if fill_h >= 0.5:
+            fill_y = iy + ih - fill_h
+            self._rounded_rect(cr, ix, iy, iw, ih, inner_r)
+            cr.clip()
+            grad = pycairo.LinearGradient(ix, fill_y, ix, iy + ih)
+            grad.add_color_stop_rgba(0, *self.FILL_TOP)
+            grad.add_color_stop_rgba(1, *self.FILL_BOTTOM)
+            cr.set_source(grad)
+            cr.rectangle(ix, fill_y, iw, fill_h + 0.5)
+            cr.fill()
+            cr.reset_clip()
+
+        text = f"{usage:.0f}"
+        cr.select_font_face("Sans", pycairo.FONT_SLANT_NORMAL, pycairo.FONT_WEIGHT_BOLD)
+        cr.set_font_size(13 if usage < 100 else 10)
+        extents = cr.text_extents(text)
+        tx = ix + (iw - extents.width) / 2 - extents.x_bearing
+        ty = iy + (ih + extents.height) / 2 - extents.y_bearing
+
+        cr.set_source_rgba(0, 0, 0, 0.5)
+        cr.move_to(tx + 0.6, ty + 0.6)
+        cr.show_text(text)
+
+        cr.set_source_rgba(*(self.TEXT_LIGHT if usage >= 40 else self.TEXT_DARK))
+        cr.move_to(tx, ty)
+        cr.show_text(text)
+
+        return Gdk.pixbuf_get_from_surface(surface, 0, 0, size, size)
+
+    def update(self, cpu_pct):
+        if not self.indicator:
+            return
+        pixbuf = self._render_icon(cpu_pct)
+        # Ayatana/Cinnamon 会缓存同名 PNG，交替文件名才能强制刷新
+        self._icon_buf = 1 - self._icon_buf
+        icon_name = "cpu-tray-a" if self._icon_buf == 0 else "cpu-tray-b"
+        icon_path = os.path.join(self.icon_dir, f"{icon_name}.png")
+        pixbuf.savev(icon_path, "png", [], [])
+        self.indicator.set_icon(icon_name)
+        self.indicator.set_title(f"CPU 全核 {cpu_pct:.0f}%")
+
+
 class SysMonitor(Gtk.Window):
     def __init__(self):
-        super().__init__(title="SysMon")
         self.cfg = load_config()
+        super().__init__(title=self.cfg.get("title", "系统监控"))
         self.ping_proxies = self.cfg.get("ping_proxies", {})
         self.metrics = Metrics(self.cfg)
         self._apply_global_css()
@@ -623,6 +831,9 @@ class SysMonitor(Gtk.Window):
             )
         else:
             self.ping = None
+        self.tray = None
+        if self.cfg.get("show_tray", True):
+            self.tray = CpuTray(self, self.metrics)
         self.refresh()
         GLib.timeout_add_seconds(int(self.cfg.get("refresh_seconds", 2)), self.refresh)
         if self.cfg.get("show_disk", True):
@@ -640,10 +851,10 @@ class SysMonitor(Gtk.Window):
         )
         if swap_total > 0:
             self.lbl_disk_swap.set_text(
-                f"Swap  {swap_pct:.0f}%  {format_size(swap_used)}/{format_size(swap_total)}"
+                f"交换  {swap_pct:.0f}%  {format_size(swap_used)}/{format_size(swap_total)}"
             )
         else:
-            self.lbl_disk_swap.set_text("Swap  未配置")
+            self.lbl_disk_swap.set_text("交换  未配置")
         self.disk_bar.set_fraction(root_pct / 100.0)
         return True
 
@@ -658,8 +869,11 @@ class SysMonitor(Gtk.Window):
 
     def _place_window(self):
         self.set_decorated(False)
+        self.set_accept_focus(False)
         self.set_skip_taskbar_hint(True)
         self.set_skip_pager_hint(True)
+        # DOCK：Cinnamon Super+D「显示桌面」时通常不收起面板
+        self.set_type_hint(Gdk.WindowTypeHint.DOCK)
         self.set_keep_below(True)
         self.stick()
         sw = Gdk.Screen.get_default().get_width()
@@ -671,6 +885,21 @@ class SysMonitor(Gtk.Window):
             self.set_visual(visual)
         self.set_app_paintable(True)
         self.connect("draw", self._draw_bg)
+        self.connect("window-state-event", self._on_window_state)
+
+    def _on_window_state(self, _widget, event):
+        """若仍被「显示桌面」最小化，立刻恢复显示。"""
+        iconified = bool(event.new_window_state & Gdk.WindowState.ICONIFIED)
+        if iconified:
+            GLib.idle_add(self._restore_after_show_desktop)
+        return False
+
+    def _restore_after_show_desktop(self):
+        self.deiconify()
+        self.show()
+        self.set_keep_below(True)
+        self.stick()
+        return False
 
     def _draw_bg(self, _widget, cr):
         alloc = self.get_allocation()
@@ -679,10 +908,10 @@ class SysMonitor(Gtk.Window):
         cr.fill()
         return False
 
-    def _add_section(self, root, key, title, clock=False):
+    def _add_section(self, root, key, title, clock=False, trailing=None):
         if not self.cfg.get(key, True):
             return None
-        frame, body = make_section(title, clock=clock)
+        frame, body = make_section(title, clock=clock, trailing=trailing)
         root.pack_start(frame, False, False, 0)
         self._sections[key] = (frame, body)
         return body
@@ -695,7 +924,9 @@ class SysMonitor(Gtk.Window):
         root.set_margin_bottom(5)
         self.add(root)
 
-        cpu_body = self._add_section(root, "show_cpu", "系统负载")
+        cpu_body = self._add_section(
+            root, "show_cpu", "系统负载", trailing=f"V{__version__}"
+        )
         if cpu_body:
             self.lbl_cpu = make_big_value_label("占用  --%")
             cpu_body.pack_start(self.lbl_cpu, False, False, 0)
@@ -715,7 +946,7 @@ class SysMonitor(Gtk.Window):
         if disk_body:
             self.lbl_disk_root = make_large_label("--")
             disk_body.pack_start(self.lbl_disk_root, False, False, 0)
-            self.lbl_disk_swap = make_large_label("Swap  --")
+            self.lbl_disk_swap = make_large_label("交换  --")
             disk_body.pack_start(self.lbl_disk_swap, False, False, 0)
             self.disk_bar = make_progress_bar()
             disk_body.pack_start(self.disk_bar, False, False, 0)
@@ -746,7 +977,7 @@ class SysMonitor(Gtk.Window):
                 self.ping_labels[host] = lbl
                 ping_body.pack_start(lbl, False, False, 0)
 
-        top_body = self._add_section(root, "show_top5", "TOP5")
+        top_body = self._add_section(root, "show_top5", "进程 Top5（同 top）")
         if top_body:
             self.top5_rows = [Top5Row() for _ in range(int(self.cfg.get("top5_count", 5)))]
             for row in self.top5_rows:
@@ -756,7 +987,7 @@ class SysMonitor(Gtk.Window):
         if misc_body:
             self.lbl_battery = make_large_label("电池  --")
             misc_body.pack_start(self.lbl_battery, False, False, 0)
-            self.lbl_wifi = make_large_label("WiFi  --")
+            self.lbl_wifi = make_large_label("无线  --")
             misc_body.pack_start(self.lbl_wifi, False, False, 0)
 
         clock_body = self._add_section(root, "show_clock", "时钟", clock=True)
@@ -785,6 +1016,7 @@ class SysMonitor(Gtk.Window):
         return False
 
     def refresh(self, *_args):
+        cpu = None
         if self.cfg.get("show_cpu", True):
             cpu = self.metrics.cpu_percent()
             temp = self.metrics.temperature()
@@ -798,6 +1030,10 @@ class SysMonitor(Gtk.Window):
                 f"负载  {load1:.1f} / {load5:.1f} / {load15:.1f}  ({cores}核)"
             )
             self.cpu_graph.queue_draw()
+
+        if self.tray:
+            tray_cpu = self.metrics.cpu_percent_system()
+            self.tray.update(tray_cpu)
 
         if self.cfg.get("show_mem", True):
             mem_pct, mem_used, mem_total = self.metrics.memory()
@@ -836,7 +1072,7 @@ class SysMonitor(Gtk.Window):
                 self.lbl_battery.hide()
             wifi_pct = self.metrics.wifi_signal()
             if wifi_pct is not None:
-                self.lbl_wifi.set_text(f"WiFi  {wifi_pct}%")
+                self.lbl_wifi.set_text(f"无线  {wifi_pct}%")
                 self.lbl_wifi.show()
             else:
                 self.lbl_wifi.hide()
@@ -857,6 +1093,7 @@ class SysMonitor(Gtk.Window):
 def main():
     if not os.environ.get("DISPLAY"):
         os.environ["DISPLAY"] = ":0"
+    print(f"{APP_NAME} v{__version__} starting", flush=True)
     win = SysMonitor()
     win.connect("destroy", Gtk.main_quit)
     win.show_all()

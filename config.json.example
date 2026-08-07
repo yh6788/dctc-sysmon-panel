@@ -7,11 +7,13 @@
   "net_interface": "wlp4s0",
   "ping_interval_seconds": 60,
   "ping_hosts": [
-    "example.com",
+    "hqbsh.com",
+    "hqbsh.net",
     "google.com"
   ],
   "ping_proxies": {
-    "google.com": "127.0.0.1:7890"
+    "google.com": "192.168.0.31:7890",
+    "www.google.com": "192.168.0.31:7890"
   },
   "top5_count": 5,
   "show_cpu": true,
@@ -23,6 +25,7 @@
   "show_top5": true,
   "show_misc": true,
   "show_clock": true,
+  "show_tray": true,
   "disk_refresh_seconds": 30,
   "disk_root_path": "/",
   "title": "系统监控"

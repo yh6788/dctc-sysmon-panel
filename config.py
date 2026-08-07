@@ -17,7 +17,8 @@ DEFAULT_CONFIG = {
     "ping_interval_seconds": 60,
     "ping_hosts": ["hqbsh.com", "hqbsh.net", "google.com"],
     "ping_proxies": {
-        "google.com": "127.0.0.1:7890",
+        "google.com": "192.168.0.31:7890",
+        "www.google.com": "192.168.0.31:7890",
     },
     "top5_count": 5,
     "show_cpu": True,
@@ -29,6 +30,7 @@ DEFAULT_CONFIG = {
     "show_top5": True,
     "show_misc": True,
     "show_clock": True,
+    "show_tray": True,
     "disk_refresh_seconds": 30,
     "disk_root_path": "/",
     "title": "系统监控",

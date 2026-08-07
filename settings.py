@@ -10,6 +10,7 @@ gi.require_version("Gtk", "3.0")
 from gi.repository import Gtk
 
 from config import CONFIG_PATH, DEFAULT_CONFIG, load_config, save_config
+from version import APP_NAME, __version__
 
 SETTINGS_CSS = b"""
 .settings-window { padding: 4px; }
@@ -23,7 +24,7 @@ SETTINGS_CSS = b"""
 
 class SettingsWindow(Gtk.Window):
     def __init__(self):
-        super().__init__(title="DCTC系统监控 · 设置")
+        super().__init__(title=f"{APP_NAME} · 设置  v{__version__}")
         self.set_default_size(520, 720)
         self.set_border_width(12)
         self.cfg = load_config()
@@ -96,7 +97,7 @@ class SettingsWindow(Gtk.Window):
         self.refresh_seconds = self._spin(self.cfg.get("refresh_seconds", 2), 1, 30, 1)
         add_row("主面板刷新 (秒)", self.refresh_seconds)
         refresh_hint = Gtk.Label(
-            label="CPU、内存、网络、显卡、TOP5、杂项、时钟等"
+            label="CPU、内存、网络、显卡、进程 Top5、杂项、时钟等"
         )
         refresh_hint.set_xalign(0)
         refresh_hint.set_line_wrap(True)
@@ -104,8 +105,8 @@ class SettingsWindow(Gtk.Window):
         row += 1
 
         self.disk_refresh = self._spin(self.cfg.get("disk_refresh_seconds", 30), 10, 600, 10)
-        add_row("硬盘/Swap 刷新 (秒)", self.disk_refresh)
-        disk_hint = Gtk.Label(label="仅硬盘与 Swap 区块")
+        add_row("硬盘/交换 刷新 (秒)", self.disk_refresh)
+        disk_hint = Gtk.Label(label="仅硬盘与交换分区区块")
         disk_hint.set_xalign(0)
         grid.attach(disk_hint, 1, row, 1, 1)
         row += 1
@@ -152,13 +153,14 @@ class SettingsWindow(Gtk.Window):
         for key, label in [
             ("show_cpu", "系统负载 + 波浪图"),
             ("show_mem", "内存"),
-            ("show_disk", "硬盘（系统盘 + Swap）"),
+            ("show_disk", "硬盘（系统盘 + 交换分区）"),
             ("show_net", "网络"),
             ("show_gpu", "显卡"),
             ("show_ping", "站点 Ping"),
-            ("show_top5", "CPU Top5 排行"),
-            ("show_misc", "杂项（电池 + WiFi）"),
+            ("show_top5", "CPU 进程 Top5（同 top，单核 %）"),
+            ("show_misc", "杂项（电池 + 无线）"),
             ("show_clock", "时钟"),
+            ("show_tray", "托盘图标（全核 CPU，底部绿条填充）"),
         ]:
             cb = self._check(label, self.cfg.get(key, True))
             self.checks[key] = cb
@@ -173,7 +175,11 @@ class SettingsWindow(Gtk.Window):
         add_row("Top 进程数量", self.top5_count)
 
         hint = Gtk.Label(
-            label=f"配置文件：{CONFIG_PATH}\n保存后将自动重启监控面板。"
+            label=(
+                f"版本：{__version__}\n"
+                f"配置文件：{CONFIG_PATH}\n"
+                "保存后将自动重启监控面板。"
+            )
         )
         hint.set_xalign(0)
         hint.set_line_wrap(True)

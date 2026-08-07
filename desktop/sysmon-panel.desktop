@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
-Name=System Monitor Panel
-Comment=Desktop system monitor overlay
+Name=系统监控面板
+Comment=桌面悬浮系统监控面板
 Exec=@INSTALL_DIR@/start.sh
 Hidden=false
 NoDisplay=true
